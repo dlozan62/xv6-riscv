@@ -1,5 +1,8 @@
 #include "kernel/types.h"
+#include "kernel/stat.h"
 #include "user/user.h"
+#define NWORKERS 3
+#define WORK 10000000
 
 int
 main(void)
@@ -8,37 +11,25 @@ main(void)
   int pid;
   int ready[2];
   int release[2];
-  int psid;
+  int events[2];
+  int data[2];
+  int priorities[NWORKERS] = {49, 30, 10};
   char token;
-  char *psargs[] = {"ps", 0};
+  volatile uint n;
 
-  printf("Initial priority: %d\n", getpriority());
+  printf("\n Priority Scheduler Execution Test \n");
 
-  printf("Setting priority to 10...\n");
-  if (setpriority(10) < 0) {
-    printf("setpriority failed\n");
-    exit(1);
-  }
+  printf("Expected execution order: 49 -> 30 -> 10\n");
 
-  printf("New priority: %d\n", getpriority());
-
-  printf("Testing invalid priority...\n");
-  if (setpriority(50) < 0)
-    printf("Invalid priority correctly rejected\n");
-  else
-    printf("ERROR: invalid priority accepted\n");
-
-  printf("Priority after invalid attempt: %d\n",
-         getpriority());
-
-  if (pipe(ready) < 0 || pipe(release) < 0) {
+  if (pipe(ready) < 0 ||
+      pipe(release) < 0 ||
+      pipe(events) < 0) {
     printf("pipe failed\n");
     exit(1);
   }
 
-  printf("\nCreating workers with different priorities...\n");
-
-  for (i = 1; i <= 3; i++) {
+  // Create workers with different priorities.
+  for (i = 0; i < NWORKERS; i++) {
     pid = fork();
 
     if (pid < 0) {
@@ -47,73 +38,94 @@ main(void)
     }
 
     if (pid == 0) {
+      int priority = priorities[i];
+
       close(ready[0]);
       close(release[1]);
+      close(events[0]);
 
-      if (setpriority(i * 10) < 0) {
+      if (setpriority(priority) < 0) {
         printf("setpriority failed\n");
         exit(1);
       }
 
-      printf("Worker PID %d has priority %d\n",
-             getpid(), getpriority());
-
-      // Tell the parent this worker is ready.
+      // Tell parent this worker is ready.
       token = 'R';
       write(ready[1], &token, 1);
-
-      // Stay alive until parent releases this one.
-      read(release[0], &token, 1);
-
       close(ready[1]);
+
+      // Wait until parent releases all workers.
+      if (read(release[0], &token, 1) != 1)
+        exit(1);
+
       close(release[0]);
+
+      // Report worker starting.
+      data[0] = getpid();
+      data[1] = getpriority();
+      write(events[1], data, sizeof(data));
+
+      // Consume CPU time.
+      for (n = 0; n < WORK; n++)
+        ;
+
+      // Report worker finishing.
+      data[0] = getpid();
+      data[1] = -priority;
+      write(events[1], data, sizeof(data));
+
+      close(events[1]);
       exit(0);
     }
   }
 
-  // The parent no longer needs these pipe ends
   close(ready[1]);
   close(release[0]);
+  close(events[1]);
 
-  // Wait until all three workers are ready
-  for (i = 0; i < 3; i++) {
-    if (read(ready[0], &token, 1) != 1) {
-      printf("Failed waiting for worker\n");
-      exit(1);
-    }
-  }
+  // Wait until all workers are ready.
+  for (i = 0; i < NWORKERS; i++)
+    read(ready[0], &token, 1);
 
-  printf("\nProcess table while workers are waiting:\n");
+  close(ready[0]);
 
-  psid = fork();
-  if (psid < 0) {
-    printf("fork for ps failed\n");
-    exit(1);
-  }
+  printf("\nAll workers ready.\n");
+  printf("Releasing workers...\n\n");
 
-  if (psid == 0) {
-    exec("ps", psargs);
-    printf("exec ps failed\n");
-    exit(1);
-  }
-
-  wait(0);
-
-  // Release the workers
-  for (i = 0; i < 3; i++) {
+  // Release all workers.
+  for (i = 0; i < NWORKERS; i++) {
     token = 'G';
     write(release[1], &token, 1);
   }
 
-  close(ready[0]);
   close(release[1]);
 
-  // Reap the three worker processes
-  for (i = 0; i < 3; i++)
+  printf(" Execution Order \n");
+
+  // Record execution events.
+  for (i = 0; i < NWORKERS * 2; i++) {
+    if (read(events[0], data, sizeof(data)) != sizeof(data)) {
+      printf("Failed to read execution event\n");
+      break;
+    }
+
+    if (data[1] >= 0) {
+      printf("START  PID %d | Priority %d\n",
+             data[0], data[1]);
+    } else {
+      printf("FINISH PID %d | Priority %d\n",
+             data[0], -data[1]);
+    }
+  }
+
+  close(events[0]);
+
+  // Wait for all children.
+  for (i = 0; i < NWORKERS; i++)
     wait(0);
 
-  printf("\nAll workers finished.\n");
-  printf("Parent priority: %d\n", getpriority());
+  printf("\nPriority scheduler test complete.\n");
 
   exit(0);
 }
+

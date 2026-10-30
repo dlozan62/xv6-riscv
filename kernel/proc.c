@@ -519,8 +519,7 @@ wait2(uint64 addr, uint64 rusage_addr)
 //  - choose a process to run.
 //  - swtch to start running that process.
 //  - eventually that process transfers control
-//    via swtch back to the scheduler.
-
+//    via swtch back to the scheduler
 
 void
 scheduler(void)
@@ -529,14 +528,16 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
+
   for (;;) {
     intr_on();
     intr_off();
 
     int found = 0;
 
-#if PRIORITY_SCHEDULER
-    // Find the runnable process with the highest effective priority
+#if SCHEDULER == SCHED_PRIORITY
+
+    // Find the runnable process with the highest priority.
     struct proc *best = 0;
     int best_eff_priority = -1;
     uint currtime = getticks();
@@ -545,12 +546,8 @@ scheduler(void)
       acquire(&p->lock);
 
       if (p->state == RUNNABLE) {
-        int effective_priority =
-          p->priority + (currtime - p->readytime);
-
-        if (effective_priority > MAXEFFPRIORITY)
-          effective_priority = MAXEFFPRIORITY;
-
+        int age = currtime - p->readytime;
+        int effective_priority = p->priority + age;
         if (effective_priority > best_eff_priority) {
           best_eff_priority = effective_priority;
           best = p;
@@ -560,12 +557,14 @@ scheduler(void)
       release(&p->lock);
     }
 
+    // Run the highest-priority process.
     if (best != 0) {
       acquire(&best->lock);
 
       if (best->state == RUNNABLE) {
         best->state = RUNNING;
         c->proc = best;
+
         swtch(&c->context, &best->context);
 
         mycpu()->intena = 0;
@@ -577,6 +576,7 @@ scheduler(void)
     }
 
 #else
+
     // Original round-robin scheduler.
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
@@ -584,6 +584,7 @@ scheduler(void)
       if (p->state == RUNNABLE) {
         p->state = RUNNING;
         c->proc = p;
+
         swtch(&c->context, &p->context);
 
         mycpu()->intena = 0;
@@ -593,6 +594,7 @@ scheduler(void)
 
       release(&p->lock);
     }
+
 #endif
 
     if (found == 0) {
